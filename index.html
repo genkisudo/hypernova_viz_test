@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hypernova vs Propr payouts</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0c0f14;
+    --card: #151a22;
+    --line: #2c3544;
+    --text: #e8eef8;
+    --muted: #8d9bb0;
+    --life: #8eb0ff;
+    --d30: #3ddc97;
+    --hyper: #ffb020;
+    --propr: #5ee0c5;
+    --bad: #ffb4c0;
+    --bad-bg: #3a1d24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 28px 20px 48px;
+  }
+  header h1 {
+    margin: 0 0 4px;
+    font-size: 1.6rem;
+    letter-spacing: -0.02em;
+  }
+  header p { margin: 0; color: var(--muted); }
+  .status {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bad-bg);
+    color: var(--bad);
+  }
+  .cards, .flows {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin-top: 18px;
+  }
+  .card, .panel {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 16px 14px;
+  }
+  .card { border-top: 3px solid var(--accent, var(--line)); }
+  .card h2, .flow h3 {
+    margin: 0 0 12px;
+    font-size: 1.05rem;
+  }
+  .metric + .metric { margin-top: 12px; }
+  .metric .k {
+    color: var(--muted);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .metric .v {
+    font-size: 1.55rem;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+  .metric .v small {
+    font-size: 0.72rem;
+    color: var(--muted);
+    letter-spacing: 0;
+    margin-left: 4px;
+  }
+  .panel { margin-top: 14px; }
+  .panel h2 { margin: 0 0 8px; font-size: 1rem; }
+  .legend { display: flex; gap: 16px; color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+  .legend i {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    margin-right: 6px;
+    vertical-align: -1px;
+  }
+  .swatch-life { background: var(--life); }
+  .swatch-d30 { background: var(--d30); }
+  #chart { display: block; width: 100%; height: 320px; }
+  .flow svg { width: 100%; height: auto; display: block; }
+  .note { color: var(--muted); font-size: 0.78rem; margin: 8px 0 0; }
+  footer { margin-top: 18px; color: var(--muted); font-size: 0.8rem; }
+  footer a { color: var(--life); }
+  @media (max-width: 700px) {
+    .cards, .flows { grid-template-columns: 1fr; }
+    .metric .v { font-size: 1.35rem; }
+    #chart { height: 260px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Hypernova vs Propr</h1>
+    <p id="updated">Loading payouts…</p>
+    <div id="status" class="status" hidden></div>
+  </header>
+  <section id="cards" class="cards" aria-label="Payout totals"></section>
+  <section class="panel">
+    <h2>Paid out</h2>
+    <div class="legend">
+      <span><i class="swatch-life"></i>Lifetime</span>
+      <span><i class="swatch-d30"></i>30-day</span>
+    </div>
+    <div id="chart-wrap"><canvas id="chart"></canvas></div>
+  </section>
+  <section>
+    <div id="flows" class="flows" aria-label="30-day flow"></div>
+  </section>
+  <footer>
+    Source: <a href="https://onchainprops.xyz/payouts.json">onchainprops.xyz/payouts.json</a>.
+    Amounts are USDC as reported. The reserve → payout → traders path is a simplified view of two separate 30-day fields.
+  </footer>
+</main>
+<script>
+(function () {
+  var FEED = "https://onchainprops.xyz/payouts.json";
+  var NAMES = ["Hypernova", "Propr"];
+  var ACCENT = { Hypernova: "var(--hyper)", Propr: "var(--propr)" };
+  var chartRows = null;
+
+  function num(v) {
+    return typeof v === "number" && isFinite(v) ? v : null;
+  }
+
+  function paid(firm, key) {
+    if (!firm || !firm.totals || !firm.totals.paidOut) return null;
+    return num(firm.totals.paidOut[key]);
+  }
+
+  function money(v) {
+    if (v == null) return "n/a";
+    return v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function compact(v) {
+    if (v == null) return "n/a";
+    var abs = Math.abs(v);
+    if (abs >= 1e6) return (v / 1e6).toFixed(2) + "M";
+    if (abs >= 1e3) return (v / 1e3).toFixed(1) + "k";
+    return String(Math.round(v));
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function stamp(iso) {
+    if (!iso) return "last updated n/a";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "last updated n/a";
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    return "Updated " + d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) +
+      " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()) + " UTC";
+  }
+
+  function renderCards(data) {
+    var root = document.getElementById("cards");
+    root.innerHTML = NAMES.map(function (name) {
+      var firm = data.firms && data.firms[name];
+      var life = paid(firm, "lifetime");
+      var d30 = paid(firm, "30d");
+      return '<article class="card" style="--accent:' + ACCENT[name] + '">' +
+        "<h2>" + esc(name) + "</h2>" +
+        '<div class="metric"><div class="k">Lifetime paid</div><div class="v">' +
+          (life == null ? "n/a" : esc(money(life)) + " <small>USDC</small>") + "</div></div>" +
+        '<div class="metric"><div class="k">30-day paid</div><div class="v">' +
+          (d30 == null ? "n/a" : esc(money(d30)) + " <small>USDC</small>") + "</div></div>" +
+        "</article>";
+    }).join("");
+  }
+
+  function niceMax(v) {
+    if (!(v > 0)) return 1;
+    var exp = Math.pow(10, Math.floor(Math.log10(v)));
+    var f = v / exp;
+    var nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+    return nice * exp;
+  }
+
+  function fillRound(ctx, x, y, w, h, r) {
+    if (h <= 0 || w <= 0) return;
+    r = Math.min(r, h / 2, w / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawChart() {
+    var canvas = document.getElementById("chart");
+    var wrap = document.getElementById("chart-wrap");
+    if (!chartRows || !canvas || !wrap) return;
+    var width = wrap.clientWidth;
+    if (width < 20) return;
+    var height = width < 640 ? 260 : 320;
+    var dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    var ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    var pad = { l: 58, r: 12, t: 26, b: 36 };
+    var plotW = width - pad.l - pad.r;
+    var plotH = height - pad.t - pad.b;
+    var peak = 0;
+    chartRows.forEach(function (row) {
+      if (row.lifetime != null) peak = Math.max(peak, row.lifetime);
+      if (row.d30 != null) peak = Math.max(peak, row.d30);
+    });
+    var yMax = niceMax(peak * 1.05);
+    var ticks = 4;
+    ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (var i = 0; i <= ticks; i++) {
+      var val = (yMax / ticks) * i;
+      var y = pad.t + plotH - (val / yMax) * plotH;
+      ctx.strokeStyle = "#2a3340";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, y);
+      ctx.lineTo(width - pad.r, y);
+      ctx.stroke();
+      ctx.fillStyle = "#8d9bb0";
+      ctx.fillText(compact(val), pad.l - 8, y);
+    }
+
+    var groupW = plotW / chartRows.length;
+    var barW = Math.max(14, Math.min(46, groupW * 0.26));
+    var gap = 8;
+    chartRows.forEach(function (row, idx) {
+      var cx = pad.l + groupW * idx + groupW / 2;
+      [
+        { v: row.lifetime, color: "#8eb0ff", x: cx - gap / 2 - barW },
+        { v: row.d30, color: "#3ddc97", x: cx + gap / 2 }
+      ].forEach(function (bar) {
+        ctx.fillStyle = bar.color;
+        if (bar.v != null && bar.v > 0) {
+          var h = (bar.v / yMax) * plotH;
+          fillRound(ctx, bar.x, pad.t + plotH - h, barW, h, 4);
+        }
+        ctx.fillStyle = "#e8eef8";
+        ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        var labelY = bar.v != null && bar.v > 0
+          ? pad.t + plotH - (bar.v / yMax) * plotH - 4
+          : pad.t + plotH - 4;
+        ctx.fillText(compact(bar.v), bar.x + barW / 2, labelY);
+      });
+      ctx.fillStyle = "#d5deeb";
+      ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(row.name, cx, height - 12);
+    });
+  }
+
+  function reserveOf(firm) {
+    var wallets = (firm && firm.wallets) || [];
+    for (var i = 0; i < wallets.length; i++) {
+      if (wallets[i].role === "reserve") return wallets[i];
+    }
+    return null;
+  }
+
+  function affiliate30(firm) {
+    if (!firm || !firm.totals || !firm.totals.affiliatePaid) return null;
+    return num(firm.totals.affiliatePaid["30d"]);
+  }
+
+  function renderFlows(data) {
+    var root = document.getElementById("flows");
+    root.innerHTML = NAMES.map(function (name) {
+      var firm = data.firms && data.firms[name];
+      var reserve = reserveOf(firm);
+      var out = reserve ? num(reserve.out30d) : null;
+      var paidOut = paid(firm, "30d");
+      var bal = reserve && reserve.balances ? num(reserve.balances.USDC) : null;
+      var max = Math.max(out || 0, paidOut || 0, 1);
+      var w1 = out == null ? 2 : 3 + (out / max) * 16;
+      var w2 = paidOut == null ? 2 : 3 + (paidOut / max) * 16;
+      var aff = affiliate30(firm);
+      var affNote = aff != null && aff > 0
+        ? " Affiliate payouts (" + esc(money(aff)) + " USDC in 30d) are a separate field and are not drawn."
+        : "";
+      return '<article class="card flow" style="--accent:' + ACCENT[name] + '">' +
+        "<h3>" + esc(name) + " · 30-day flow</h3>" +
+        '<svg viewBox="0 0 640 150" role="img" aria-label="' + esc(name) + ' 30-day flow">' +
+          '<rect x="16" y="36" width="150" height="70" rx="10" fill="#10151c" stroke="#3a4558"/>' +
+          '<text x="91" y="64" text-anchor="middle" fill="#e8eef8" font-size="14">Reserve</text>' +
+          '<text x="91" y="86" text-anchor="middle" fill="#8d9bb0" font-size="11">' +
+            (bal == null ? "balance n/a" : esc(compact(bal)) + " USDC") + "</text>" +
+          '<line x1="166" y1="71" x2="244" y2="71" stroke="#ffb020" stroke-width="' + w1.toFixed(1) + '" stroke-linecap="round"/>' +
+          '<text x="205" y="28" text-anchor="middle" fill="#ffb020" font-size="11">' + esc(compact(out)) + "</text>" +
+          '<text x="205" y="118" text-anchor="middle" fill="#8d9bb0" font-size="10">out 30d</text>' +
+          '<rect x="244" y="36" width="150" height="70" rx="10" fill="#10151c" stroke="#3a4558"/>' +
+          '<text x="319" y="68" text-anchor="middle" fill="#e8eef8" font-size="14">Payout wallet</text>' +
+          '<text x="319" y="88" text-anchor="middle" fill="#8d9bb0" font-size="11">30d ' + esc(compact(paidOut)) + "</text>" +
+          '<line x1="394" y1="71" x2="474" y2="71" stroke="#3ddc97" stroke-width="' + w2.toFixed(1) + '" stroke-linecap="round"/>' +
+          '<text x="434" y="28" text-anchor="middle" fill="#3ddc97" font-size="11">' + esc(compact(paidOut)) + "</text>" +
+          '<text x="434" y="118" text-anchor="middle" fill="#8d9bb0" font-size="10">paid out</text>' +
+          '<rect x="474" y="36" width="150" height="70" rx="10" fill="#10151c" stroke="#3a4558"/>' +
+          '<text x="549" y="76" text-anchor="middle" fill="#e8eef8" font-size="14">Traders</text>' +
+        "</svg>" +
+        '<p class="note">Widths follow the reported amounts. Reserve outflow and paid-out are separate fields.' + affNote + "</p>" +
+        "</article>";
+    }).join("");
+  }
+
+  function showError(msg) {
+    var el = document.getElementById("status");
+    el.hidden = false;
+    el.textContent = msg;
+    document.getElementById("updated").textContent = "Live data unavailable";
+  }
+
+  function apply(data) {
+    if (!data || !data.firms) throw new Error("Feed has no firms");
+    document.getElementById("updated").textContent = stamp(data.generatedAt);
+    renderCards(data);
+    chartRows = NAMES.map(function (name) {
+      var firm = data.firms[name];
+      return { name: name, lifetime: paid(firm, "lifetime"), d30: paid(firm, "30d") };
+    });
+    renderFlows(data);
+    drawChart();
+  }
+
+  if (window.ResizeObserver) {
+    new ResizeObserver(function () { drawChart(); }).observe(document.getElementById("chart-wrap"));
+  } else {
+    window.addEventListener("resize", drawChart);
+  }
+
+  fetch(FEED)
+    .then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    })
+    .then(apply)
+    .catch(function (err) {
+      showError("Could not load live payouts from onchainprops.xyz (" + err.message + ").");
+    });
+})();
+</script>
+</body>
+</html>
